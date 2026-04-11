@@ -53,7 +53,7 @@ export default function AppLayout() {
   return (
     <div className="layout">
       <aside className={`sidebar ${open ? "open" : ""}`}>
-        <div className="brand">Sudarshini</div>
+        <div className="brand">Oriva</div>
 
         <nav className="sidebar-menu">
           {allowedLinks.map(({ to, label, Icon }) => (
