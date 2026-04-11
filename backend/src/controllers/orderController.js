@@ -76,11 +76,11 @@ async function syncCustomerFromOrder(order) {
 
   const totalOrders = confirmedOrders.length;
   const totalQuantity = confirmedOrders.reduce(
-    (s, o) => s + sumItemQty(o.items),
+    (sum, currentOrder) => sum + sumItemQty(currentOrder.items),
     0
   );
   const totalAmount = confirmedOrders.reduce(
-    (s, o) => s + Number(o.total || 0),
+    (sum, currentOrder) => sum + Number(currentOrder.total || 0),
     0
   );
 
@@ -137,7 +137,8 @@ function sanitizeItem(item = {}) {
     price: Math.max(0, Number(item.price || 0)),
     imageUrl: String(item.imageUrl || "").trim(),
     imagePublicId: String(item.imagePublicId || "").trim(),
-    imageFileData: item.imageFileData || "",
+    imageFileData:
+      typeof item.imageFileData === "string" ? item.imageFileData : "",
   };
 }
 
@@ -241,7 +242,10 @@ export async function syncOrder(req, res) {
     });
   } catch (error) {
     console.error("syncOrder error:", error);
-    return res.status(500).json({ message: "Failed to sync order" });
+    return res.status(500).json({
+      message: "Failed to sync order",
+      error: error.message,
+    });
   }
 }
 
@@ -267,10 +271,13 @@ export async function listOrders(req, res) {
       return bNum - aNum;
     });
 
-    res.json(orders);
+    return res.json(orders);
   } catch (error) {
     console.error("listOrders error:", error);
-    res.status(500).json({ message: "Failed to load orders" });
+    return res.status(500).json({
+      message: "Failed to load orders",
+      error: error.message,
+    });
   }
 }
 
@@ -282,10 +289,13 @@ export async function getOrder(req, res) {
       return res.status(404).json({ message: "Order not found" });
     }
 
-    res.json(order);
+    return res.json(order);
   } catch (error) {
     console.error("getOrder error:", error);
-    res.status(500).json({ message: "Failed to load order" });
+    return res.status(500).json({
+      message: "Failed to load order",
+      error: error.message,
+    });
   }
 }
 
@@ -346,11 +356,15 @@ export async function checkOrderRisk(req, res) {
 
     await order.save();
 
-    await logAction({
-      userName: req.user.name,
-      action: `Check Risk ${order.orderId} | ${order.riskLevel}`,
-      ipAddress: req.ip,
-    });
+    try {
+      await logAction({
+        userName: req.user?.name || "Unknown User",
+        action: `Check Risk ${order.orderId} | ${order.riskLevel}`,
+        ipAddress: req.ip,
+      });
+    } catch (logError) {
+      console.error("logAction failed:", logError.message);
+    }
 
     return res.json({
       message: "Risk checked successfully",
@@ -412,46 +426,71 @@ export async function updateOrder(req, res) {
       status,
     } = req.body;
 
+    console.log("updateOrder req.body:", {
+      orderId: req.params.id,
+      acId,
+      customerName,
+      address,
+      orderNote,
+      deliveryCharge,
+      status,
+      sendDiscord,
+      itemsIsArray: Array.isArray(items),
+      itemsCount: Array.isArray(items) ? items.length : 0,
+      removedImagesIsArray: Array.isArray(removedImages),
+      removedImagesCount: Array.isArray(removedImages) ? removedImages.length : 0,
+    });
+
     const oldOrder = await Order.findById(req.params.id);
 
     if (!oldOrder) {
       return res.status(404).json({ message: "Order not found" });
     }
 
-    for (const publicId of removedImages) {
-      if (!isCloudinaryOrderImage(publicId)) continue;
+    if (Array.isArray(removedImages)) {
+      for (const publicId of removedImages) {
+        if (!isCloudinaryOrderImage(publicId)) continue;
 
-      try {
-        await cloudinary.uploader.destroy(publicId);
-      } catch (error) {
-        console.error("Cloudinary delete failed:", publicId, error.message);
+        try {
+          await cloudinary.uploader.destroy(publicId);
+        } catch (error) {
+          console.error("Cloudinary delete failed:", publicId, error.message);
+        }
       }
     }
 
     const finalItems = [];
 
-    for (const rawItem of items) {
+    for (const rawItem of Array.isArray(items) ? items : []) {
       const item = sanitizeItem(rawItem);
 
       let imageUrl = item.imageUrl;
       let imagePublicId = item.imagePublicId;
 
       if (item.imageFileData) {
-        if (isCloudinaryOrderImage(item.imagePublicId)) {
-          try {
-            await cloudinary.uploader.destroy(item.imagePublicId);
-          } catch (error) {
-            console.error(
-              "Old image delete failed:",
-              item.imagePublicId,
-              error.message
-            );
+        try {
+          if (isCloudinaryOrderImage(item.imagePublicId)) {
+            try {
+              await cloudinary.uploader.destroy(item.imagePublicId);
+            } catch (error) {
+              console.error(
+                "Old image delete failed:",
+                item.imagePublicId,
+                error.message
+              );
+            }
           }
-        }
 
-        const uploaded = await uploadBase64ToCloudinary(item.imageFileData);
-        imageUrl = uploaded.imageUrl;
-        imagePublicId = uploaded.imagePublicId;
+          const uploaded = await uploadBase64ToCloudinary(item.imageFileData);
+          imageUrl = uploaded.imageUrl;
+          imagePublicId = uploaded.imagePublicId;
+        } catch (uploadError) {
+          console.error("Cloudinary upload failed:", uploadError);
+          return res.status(400).json({
+            message: "Image upload failed",
+            error: uploadError.message,
+          });
+        }
       }
 
       finalItems.push({
@@ -504,14 +543,25 @@ export async function updateOrder(req, res) {
     await oldOrder.save();
     await syncCustomerFromOrder(oldOrder);
 
-    await logAction({
-      userName: req.user.name,
-      action: `Edit Order ${oldOrder.orderId} | Qty ${totalQty}`,
-      ipAddress: req.ip,
-    });
+    try {
+      await logAction({
+        userName: req.user?.name || "Unknown User",
+        action: `Edit Order ${oldOrder.orderId} | Qty ${totalQty}`,
+        ipAddress: req.ip,
+      });
+    } catch (logError) {
+      console.error("logAction failed:", logError.message);
+    }
 
     if (sendDiscord) {
-      await sendChangeRequestDiscord(oldOrder);
+      try {
+        await sendChangeRequestDiscord(oldOrder);
+      } catch (discordError) {
+        console.error(
+          "sendChangeRequestDiscord failed:",
+          discordError.message
+        );
+      }
     }
 
     return res.json({
@@ -519,8 +569,12 @@ export async function updateOrder(req, res) {
       totalQuantity: totalQty,
     });
   } catch (error) {
-    console.error("updateOrder error:", error);
-    return res.status(500).json({ message: "Failed to update order" });
+    console.error("updateOrder error full:", error);
+    return res.status(500).json({
+      message: "Failed to update order",
+      error: error.message,
+      stack: process.env.NODE_ENV !== "production" ? error.stack : undefined,
+    });
   }
 }
 
@@ -547,13 +601,21 @@ export async function cancelOrder(req, res) {
 
     await syncCustomerFromOrder(order);
 
-    await logAction({
-      userName: req.user.name,
-      action: `Cancel Order ${order.orderId}`,
-      ipAddress: req.ip,
-    });
+    try {
+      await logAction({
+        userName: req.user?.name || "Unknown User",
+        action: `Cancel Order ${order.orderId}`,
+        ipAddress: req.ip,
+      });
+    } catch (logError) {
+      console.error("logAction failed:", logError.message);
+    }
 
-    await sendCancelOrderDiscord(order);
+    try {
+      await sendCancelOrderDiscord(order);
+    } catch (discordError) {
+      console.error("sendCancelOrderDiscord failed:", discordError.message);
+    }
 
     return res.json({
       message: "Order cancelled successfully",
@@ -561,7 +623,10 @@ export async function cancelOrder(req, res) {
     });
   } catch (error) {
     console.error("cancelOrder error:", error);
-    return res.status(500).json({ message: "Failed to cancel order" });
+    return res.status(500).json({
+      message: "Failed to cancel order",
+      error: error.message,
+    });
   }
 }
 
@@ -607,11 +672,11 @@ export async function deleteOrder(req, res) {
         } else {
           customer.totalOrders = orders.length;
           customer.totalQuantity = orders.reduce(
-            (s, o) => s + sumItemQty(o.items),
+            (sum, currentOrder) => sum + sumItemQty(currentOrder.items),
             0
           );
           customer.totalAmount = orders.reduce(
-            (s, o) => s + Number(o.total || 0),
+            (sum, currentOrder) => sum + Number(currentOrder.total || 0),
             0
           );
           customer.firstOrderDate = orders[0].orderDate;
@@ -621,15 +686,22 @@ export async function deleteOrder(req, res) {
       }
     }
 
-    await logAction({
-      userName: req.user.name,
-      action: `Delete Order ${order.orderId}`,
-      ipAddress: req.ip,
-    });
+    try {
+      await logAction({
+        userName: req.user?.name || "Unknown User",
+        action: `Delete Order ${order.orderId}`,
+        ipAddress: req.ip,
+      });
+    } catch (logError) {
+      console.error("logAction failed:", logError.message);
+    }
 
-    res.json({ message: "Order deleted" });
+    return res.json({ message: "Order deleted" });
   } catch (error) {
     console.error("deleteOrder error:", error);
-    res.status(500).json({ message: "Failed to delete order" });
+    return res.status(500).json({
+      message: "Failed to delete order",
+      error: error.message,
+    });
   }
 }

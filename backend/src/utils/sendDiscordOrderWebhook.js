@@ -123,7 +123,7 @@ function buildSearchableContent(order) {
     : "-";
 
   return [
-    `Order From Database: ${orderId}`,
+    `orivafits.com Woocommerce`,
   ].join(" | ");
 }
 
