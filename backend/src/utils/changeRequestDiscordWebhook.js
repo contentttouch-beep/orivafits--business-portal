@@ -26,8 +26,9 @@ export async function sendChangeRequestDiscord(order) {
 
     const body = [
       "📦 Order Change Request",
-      `AC-Id: ${clean(order.acId)}`,
-      `Order-ID: ${clean(order.orderId)}`,
+      `Change-ID: **${clean(order.orderId)}**`,
+      "",
+      `Order-ID: **${clean(order.acId)}**`,
       `Name: ${clean(order.customerName)}`,
       `Address: ${clean(order.address)}`,
       `Phone: ${clean(order.phone)}`,
@@ -36,7 +37,7 @@ export async function sendChangeRequestDiscord(order) {
       `DC: ${clean(order.deliveryCharge)}`,
       `COD: ${clean(order.total)}`,
       "",
-      `Note: ${clean(order.orderNote)}`,
+      `Note: **${clean(order.orderNote)}**`,
     ].join("\n");
 
     const embeds = imageUrls.slice(0, 10).map((url, index) => ({

@@ -68,46 +68,78 @@ function normalizeImageUrl(url = "") {
   }
 }
 
+function groupItems(items = []) {
+  const grouped = new Map();
+
+  for (const rawItem of Array.isArray(items) ? items : []) {
+    const productName = cleanText(rawItem?.productName || "Unknown Product");
+    const sku = cleanText(rawItem?.sku || "-");
+    const imageUrl = normalizeImageUrl(rawItem?.imageUrl || "");
+    const quantity = Number(rawItem?.quantity || 0);
+
+    // Group by SKU first. If SKU missing, fallback to product name.
+    const key = sku && sku !== "-" ? `sku:${sku}` : `name:${productName}`;
+
+    if (!grouped.has(key)) {
+      grouped.set(key, {
+        productName,
+        sku,
+        quantity,
+        imageUrl,
+      });
+    } else {
+      const existing = grouped.get(key);
+      existing.quantity += quantity;
+
+      // Keep first valid image, otherwise use a later valid one if needed
+      if (!existing.imageUrl && imageUrl) {
+        existing.imageUrl = imageUrl;
+      }
+    }
+  }
+
+  return Array.from(grouped.values());
+}
+
 function buildSearchableContent(order) {
+  const groupedItems = groupItems(order.items || []);
+
   const orderId = cleanText(order.orderId || "-");
   const phone = cleanText(order.phone || "-");
   const customer = cleanText(order.customerName || "-");
 
-  const skuText = Array.isArray(order.items)
-    ? order.items
-        .map((item) => cleanText(item?.sku || ""))
-        .filter(Boolean)
-        .join(", ")
+  const skuText = groupedItems.length
+    ? groupedItems.map((item) => cleanText(item.sku || "")).filter(Boolean).join(", ")
     : "-";
 
-  const productText = Array.isArray(order.items)
-    ? order.items
-        .map((item) => cleanText(item?.productName || ""))
+  const productText = groupedItems.length
+    ? groupedItems
+        .map(
+          (item) =>
+            `${cleanText(item.productName || "")} x${Number(item.quantity || 0)}`
+        )
         .filter(Boolean)
         .join(", ")
     : "-";
 
   return [
-    `Order: ${orderId}`,
-    `Customer: ${customer}`,
-    `Phone: ${phone}`,
-    `SKU: ${skuText}`,
-    `Products: ${productText}`,
+    `Order From Database: ${orderId}`,
   ].join(" | ");
 }
 
 function buildMainOrderEmbed(order) {
-  const itemsName =
-    Array.isArray(order.items) && order.items.length
-      ? order.items
-          .map(
-            (item) =>
-              `${cleanText(item.productName || "Unknown Product")} × ${Number(
-                item.quantity || 0
-              )}`
-          )
-          .join("\n")
-      : "-";
+  const groupedItems = groupItems(order.items || []);
+
+  const itemsName = groupedItems.length
+    ? groupedItems
+        .map(
+          (item) =>
+            `${cleanText(item.productName || "Unknown Product")} × ${Number(
+              item.quantity || 0
+            )}`
+        )
+        .join("\n")
+    : "-";
 
   const deliveryText = cleanDeliveryText(order.deliveryText || "-");
   const deliveryValue =
@@ -194,7 +226,7 @@ function buildItemEmbed(item) {
   const imageUrl = normalizeImageUrl(item.imageUrl || "");
 
   return {
-    title: productName,
+    title: `${productName} × ${quantity}`,
     color: 0x2f3136,
     fields: [
       {
@@ -233,17 +265,21 @@ export async function sendDiscordOrderWebhook(order) {
     return;
   }
 
+  const groupedItems = groupItems(order.items || []);
   const embeds = [buildMainOrderEmbed(order)];
 
-  if (Array.isArray(order.items) && order.items.length) {
-    for (const item of order.items.slice(0, 9)) {
+  if (groupedItems.length) {
+    for (const item of groupedItems.slice(0, 9)) {
       embeds.push(buildItemEmbed(item));
     }
   }
 
   await postToDiscord({
     username: "WooCommerce",
-    content: buildSearchableContent(order),
+    content: buildSearchableContent({
+      ...order,
+      items: groupedItems,
+    }),
     embeds,
   });
 }

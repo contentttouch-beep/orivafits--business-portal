@@ -66,7 +66,7 @@ export async function fetchBdCourierRiskByPhone(rawPhone = "") {
         Authorization: `Bearer ${apiKey}`,
         Accept: "application/json",
       },
-      timeout: 15000,
+      timeout: 30000,
     });
   } catch (error) {
     response = await axios.get(url, {
