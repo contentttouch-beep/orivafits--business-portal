@@ -26,8 +26,8 @@ export async function sendChangeRequestDiscord(order) {
 
     const body = [
       "📦 Order Change Request",
+       "", 
       `Change-ID: **${clean(order.acId)}**`,
-      "", 
       `Order-ID: **${clean(order.orderId)}**`,
       `Name: ${clean(order.customerName)}`,
       `Address: ${clean(order.address)}`,
