@@ -56,7 +56,12 @@ const orderSchema = new mongoose.Schema(
     phone: { type: String, default: "" },
     normalizedPhone: { type: String, index: true, default: "" },
     address: { type: String, default: "" },
+
+    // Customer note from source/order
     orderNote: { type: String, default: "" },
+
+    // Internal editable change note from dashboard edit form
+    changeComment: { type: String, default: "" },
 
     productPrice: { type: Number, default: 0 },
     deliveryCharge: { type: Number, default: 0 },

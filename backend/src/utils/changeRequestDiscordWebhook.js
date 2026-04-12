@@ -15,18 +15,13 @@ export async function sendChangeRequestDiscord(order) {
 
     const items = Array.isArray(order.items) ? order.items : [];
 
-    const totalQty = items.reduce(
-      (sum, item) => sum + Number(item.quantity || 0),
-      0
-    );
-
     const imageUrls = items
       .map((item) => item?.imageUrl)
       .filter((url) => url && String(url).trim() !== "");
 
     const body = [
       "📦 Order Change Request",
-       "", 
+      "",
       `Change-ID: **${clean(order.acId)}**`,
       `Order-ID: **${clean(order.orderId)}**`,
       `Name: ${clean(order.customerName)}`,
@@ -37,13 +32,13 @@ export async function sendChangeRequestDiscord(order) {
       `DC: ${clean(order.deliveryCharge)}`,
       `COD: ${clean(order.total)}`,
       "",
-      `Note: **${clean(order.orderNote)}**`,
+      `Note: **${clean(order.changeComment)}**`,
     ].join("\n");
 
     const embeds = imageUrls.slice(0, 10).map((url, index) => ({
       title: `Image ${index + 1}`,
       image: {
-        url: url,
+        url,
       },
     }));
 

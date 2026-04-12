@@ -16,6 +16,7 @@ import http from "../api/http";
 import { Card, LoadingBlock } from "../components/UI";
 
 const PAGE_SIZE = 20;
+const STATUS_OPTIONS = ["ALL", "NEW", "CONFIRM", "HOLD", "CANCEL"];
 
 function getRiskBadgeClass(level) {
   if (level === "Low") return "risk-badge low";
@@ -145,7 +146,10 @@ function buildEditItems(order) {
       productName: item.productName || "",
       quantity: qty,
       price:
-        rawPrice === 0 || rawPrice === "0" || rawPrice === null || rawPrice === undefined
+        rawPrice === 0 ||
+        rawPrice === "0" ||
+        rawPrice === null ||
+        rawPrice === undefined
           ? ""
           : String(rawPrice),
       imageUrl: item.imageUrl || "",
@@ -184,9 +188,40 @@ function getDisplayRisk(order) {
   };
 }
 
+const primaryBtn = {
+  background: "#315efb",
+  color: "#fff",
+  padding: "10px 16px",
+  border: "none",
+  borderRadius: 10,
+  cursor: "pointer",
+  fontWeight: 700,
+};
+
+const secondaryBtn = {
+  background: "#e5e7eb",
+  color: "#111827",
+  padding: "10px 16px",
+  border: "none",
+  borderRadius: 10,
+  cursor: "pointer",
+  fontWeight: 700,
+};
+
+const dangerBtn = {
+  background: "#ef4444",
+  color: "#fff",
+  padding: "10px 16px",
+  border: "none",
+  borderRadius: 10,
+  cursor: "pointer",
+  fontWeight: 700,
+};
+
 export default function OrdersPage() {
   const [rows, setRows] = useState(null);
   const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState("ALL");
   const [previewImage, setPreviewImage] = useState("");
   const [page, setPage] = useState(1);
 
@@ -198,8 +233,9 @@ export default function OrdersPage() {
   const [editDC, setEditDC] = useState("");
   const [editAC, setEditAC] = useState("");
   const [editName, setEditName] = useState("");
+  const [editPhone, setEditPhone] = useState("");
   const [editAddress, setEditAddress] = useState("");
-  const [editNote, setEditNote] = useState("");
+  const [editChangeComment, setEditChangeComment] = useState("");
   const [removedImages, setRemovedImages] = useState([]);
   const [editSaving, setEditSaving] = useState(false);
   const [discordSending, setDiscordSending] = useState(false);
@@ -215,42 +251,39 @@ export default function OrdersPage() {
   const [cancelComment, setCancelComment] = useState("");
   const [cancelSubmitting, setCancelSubmitting] = useState(false);
 
-  async function load(keyword = "") {
-    const { data } = await http.get("/orders");
-    const q = String(keyword || "").trim().toLowerCase();
+  async function load(keyword = "", nextStatus = statusFilter) {
+    const params = {};
+    const cleanKeyword = String(keyword || "").trim();
+    const cleanStatus = String(nextStatus || "ALL").trim().toUpperCase();
 
-    if (!q) {
-      setRows(data);
-      setPage(1);
-      return;
-    }
+    if (cleanKeyword) params.search = cleanKeyword;
+    if (cleanStatus && cleanStatus !== "ALL") params.status = cleanStatus;
 
-    const filtered = data.filter((order) =>
-      String(order.orderId || "").toLowerCase().includes(q)
-    );
-
-    setRows(filtered);
+    const { data } = await http.get("/orders", { params });
+    setRows(Array.isArray(data) ? data : []);
     setPage(1);
   }
 
   useEffect(() => {
-    load("");
+    load("", "ALL");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
     const timeout = setTimeout(() => {
-      load(search);
+      load(search, statusFilter);
     }, 300);
 
     return () => clearTimeout(timeout);
-  }, [search]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [search, statusFilter]);
 
   async function remove(id) {
     await http.delete(`/orders/${id}`);
     toast.success("Order deleted");
     setDeleteId(null);
     setDeleteOrderNumber("");
-    load(search);
+    load(search, statusFilter);
   }
 
   function groupItems(items = []) {
@@ -278,8 +311,9 @@ export default function OrdersPage() {
     setEditOrder(order);
     setEditAC(order.acId || "");
     setEditName(order.customerName || "");
+    setEditPhone(order.phone || "");
     setEditAddress(order.address || "");
-    setEditNote(order.orderNote || "");
+    setEditChangeComment("");
     setEditDC(
       order.deliveryCharge === 0 || order.deliveryCharge === "0"
         ? String(order.deliveryCharge)
@@ -295,8 +329,9 @@ export default function OrdersPage() {
     setEditDC("");
     setEditAC("");
     setEditName("");
+    setEditPhone("");
     setEditAddress("");
-    setEditNote("");
+    setEditChangeComment("");
     setRemovedImages([]);
     setEditSaving(false);
     setDiscordSending(false);
@@ -406,8 +441,10 @@ export default function OrdersPage() {
       await http.put(`/orders/${order._id}`, {
         acId: order.acId || "",
         customerName: order.customerName || "",
+        phone: order.phone || "",
         address: order.address || "",
         orderNote: order.orderNote || "",
+        changeComment: order.changeComment || "",
         deliveryCharge: Math.max(0, toSafeNumber(order.deliveryCharge, 0)),
         removedImages: [],
         sendDiscord: false,
@@ -424,7 +461,7 @@ export default function OrdersPage() {
       });
 
       toast.success(`Order ${status.toLowerCase()} successfully`);
-      load(search);
+      load(search, statusFilter);
     } catch (error) {
       console.error(error);
       toast.error(error?.response?.data?.message || "Failed to update status");
@@ -453,7 +490,7 @@ export default function OrdersPage() {
       toast.success("Order cancelled successfully");
       setCancelModalOrder(null);
       setCancelComment("");
-      load(search);
+      load(search, statusFilter);
     } catch (error) {
       console.error(error);
       toast.error(error?.response?.data?.message || "Failed to cancel order");
@@ -588,29 +625,45 @@ export default function OrdersPage() {
     return true;
   }
 
-  function updateOrderLocally(updatedOrder) {
-    setRows((prev) =>
-      Array.isArray(prev)
-        ? prev.map((row) => (row._id === updatedOrder._id ? updatedOrder : row))
-        : prev
-    );
+function updateOrderLocally(updatedOrder, fallbackChangeComment = "") {
+  setRows((prev) =>
+    Array.isArray(prev)
+      ? prev.map((row) => (row._id === updatedOrder._id ? updatedOrder : row))
+      : prev
+  );
 
-    setEditOrder(updatedOrder);
-    setEditAC(updatedOrder.acId || "");
-    setEditName(updatedOrder.customerName || "");
-    setEditAddress(updatedOrder.address || "");
-    setEditNote(updatedOrder.orderNote || "");
-    setEditDC(
-      updatedOrder.deliveryCharge === 0 || updatedOrder.deliveryCharge === "0"
-        ? String(updatedOrder.deliveryCharge)
-        : updatedOrder.deliveryCharge || ""
-    );
-    setEditItems(buildEditItems(updatedOrder));
-    setRemovedImages([]);
-  }
+  setEditOrder(updatedOrder);
+  setEditAC(updatedOrder.acId || "");
+  setEditName(updatedOrder.customerName || "");
+  setEditPhone(updatedOrder.phone || "");
+  setEditAddress(updatedOrder.address || "");
+  setEditChangeComment(
+    updatedOrder.changeComment !== undefined &&
+      String(updatedOrder.changeComment).trim() !== ""
+      ? updatedOrder.changeComment
+      : fallbackChangeComment
+  );
+  setEditDC(
+    updatedOrder.deliveryCharge === 0 || updatedOrder.deliveryCharge === "0"
+      ? String(updatedOrder.deliveryCharge)
+      : updatedOrder.deliveryCharge || ""
+  );
+  setEditItems(buildEditItems(updatedOrder));
+  setRemovedImages([]);
+}
 
   async function applyUpdate() {
     if (!editOrder) return;
+
+    if (!String(editAC || "").trim()) {
+      toast.error("AC field is required");
+      return;
+    }
+
+    if (!String(editChangeComment || "").trim()) {
+      toast.error("Change Comment is required");
+      return;
+    }
 
     const normalizedItems = getNormalizedItemsForSave();
 
@@ -620,10 +673,12 @@ export default function OrdersPage() {
       setEditSaving(true);
 
       const { data } = await http.put(`/orders/${editOrder._id}`, {
-        acId: editAC,
+        acId: editAC.trim(),
         customerName: editName,
+        phone: editPhone,
         address: editAddress,
-        orderNote: editNote,
+        orderNote: editOrder.orderNote || "",
+        changeComment: editChangeComment.trim(),
         deliveryCharge: Math.max(0, toSafeNumber(editDC, 0)),
         removedImages,
         sendDiscord: false,
@@ -652,6 +707,16 @@ export default function OrdersPage() {
   async function sendDiscordAfterSave() {
     if (!editOrder) return;
 
+    if (!String(editAC || "").trim()) {
+      toast.error("AC field is required");
+      return;
+    }
+
+    if (!String(editChangeComment || "").trim()) {
+      toast.error("Change Comment is required");
+      return;
+    }
+
     const normalizedItems = getNormalizedItemsForSave();
 
     if (!validateItems(normalizedItems)) return;
@@ -660,10 +725,12 @@ export default function OrdersPage() {
       setDiscordSending(true);
 
       const { data } = await http.put(`/orders/${editOrder._id}`, {
-        acId: editAC,
+        acId: editAC.trim(),
         customerName: editName,
+        phone: editPhone,
         address: editAddress,
-        orderNote: editNote,
+        orderNote: editOrder.orderNote || "",
+        changeComment: editChangeComment.trim(),
         deliveryCharge: Math.max(0, toSafeNumber(editDC, 0)),
         removedImages,
         sendDiscord: true,
@@ -681,6 +748,7 @@ export default function OrdersPage() {
 
       updateOrderLocally(data);
       toast.success("Sent to Discord successfully");
+      closeEdit();
     } catch (error) {
       console.error(error);
       toast.error(error?.response?.data?.message || "Failed to send Discord");
@@ -696,273 +764,302 @@ export default function OrdersPage() {
       <Card
         title={`Orders (${totalOrders})`}
         right={
-          <div className="prediction-toolbar">
-            <div className="prediction-search-box">
-              <Search size={16} className="prediction-search-icon" />
+          <div className="orders-toolbar">
+            <div className="orders-search-box">
+              <Search size={16} className="orders-search-icon" />
               <input
                 placeholder="Search by Order ID"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                className="prediction-search-input"
+                className="orders-search-input"
               />
               {search && (
                 <button
                   type="button"
-                  className="prediction-clear-btn"
-                  onClick={() => {
-                    setSearch("");
-                    load("");
-                  }}
+                  className="orders-clear-btn"
+                  onClick={() => setSearch("")}
                   title="Clear"
                 >
                   <X size={14} />
                 </button>
               )}
             </div>
+
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              style={{
+                height: 44,
+                minWidth: 140,
+                border: "1px solid #dbe1ea",
+                borderRadius: 12,
+                padding: "0 12px",
+                outline: "none",
+                background: "#fff",
+                cursor: "pointer",
+                fontWeight: 600,
+              }}
+            >
+              {STATUS_OPTIONS.map((item) => (
+                <option key={item} value={item}>
+                  {item === "ALL" ? "All Status" : item}
+                </option>
+              ))}
+            </select>
           </div>
         }
       >
-        <table className="table">
-          <thead>
-            <tr>
-              <th>Order Number</th>
-              <th>Day &amp; Time</th>
-              <th>Image</th>
-              <th>SKU</th>
-              <th>Customer</th>
-              <th>Phone</th>
-              <th className="text-center">Risk</th>
-              <th>Address</th>
-              <th className="text-center">PP</th>
-              <th className="text-center">DC</th>
-              <th className="text-center">Total</th>
-              <th className="text-center">Quantity</th>
-              <th className="text-center">Status</th>
-              <th className="text-center">Actions</th>
-            </tr>
-          </thead>
+        <div style={{ width: "100%", overflowX: "auto" }}>
+          <table className="table">
+            <thead>
+              <tr>
+                <th>Order Number</th>
+                <th>Day &amp; Time</th>
+                <th>Image</th>
+                <th>SKU</th>
+                <th>Customer</th>
+                <th>Phone</th>
+                <th className="text-center">Risk</th>
+                <th>Address</th>
+                <th>Order Note</th>
+                <th className="text-center">PP</th>
+                <th className="text-center">DC</th>
+                <th className="text-center">Total</th>
+                <th className="text-center">Quantity</th>
+                <th className="text-center">Status</th>
+                <th className="text-center">Actions</th>
+              </tr>
+            </thead>
 
-          <tbody>
-            {paginatedRows.map((o) => {
-              const groupedItems = groupItems(o.items || []);
-              const displayRisk = getDisplayRisk(o);
+            <tbody>
+              {paginatedRows.map((o) => {
+                const groupedItems = groupItems(o.items || []);
+                const displayRisk = getDisplayRisk(o);
 
-              const skuText = groupedItems
-                .map((item) => item.sku)
-                .filter(Boolean)
-                .join(", ");
+                const skuText = groupedItems
+                  .map((item) => item.sku)
+                  .filter(Boolean)
+                  .join(", ");
 
-              const qty = (o.items || []).reduce(
-                (sum, item) => sum + toSafeNumber(item.quantity, 0),
-                0
-              );
+                const qty = (o.items || []).reduce(
+                  (sum, item) => sum + toSafeNumber(item.quantity, 0),
+                  0
+                );
 
-              const isRunningRisk = Boolean(runningRiskIds[o._id]);
-              const status = String(o.status || "NEW").toUpperCase();
-              const statusStyle = getStatusStyle(status);
+                const isRunningRisk = Boolean(runningRiskIds[o._id]);
+                const status = String(o.status || "NEW").toUpperCase();
+                const statusStyle = getStatusStyle(status);
 
-              return (
-                <tr
-                  key={o._id}
-                  style={{
-                    background: getRowBackground(status),
-                  }}
-                >
-                  <td>{o.orderId}</td>
-                  <td>{o.orderDateText || formatDateTime(o.orderDate)}</td>
+                return (
+                  <tr
+                    key={o._id}
+                    style={{
+                      background: getRowBackground(status),
+                    }}
+                  >
+                    <td>{o.orderId}</td>
+                    <td>{o.orderDateText || formatDateTime(o.orderDate)}</td>
 
-                  <td>
-                    <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                      {groupedItems.map((item, index) =>
-                        item.imageUrl ? (
-                          <div
-                            key={`${o._id}-${item.sku || index}`}
-                            style={{
-                              display: "flex",
-                              flexDirection: "column",
-                              alignItems: "center",
-                              gap: 4,
-                            }}
-                          >
-                            <img
-                              src={item.imageUrl}
-                              alt={item.productName || "product"}
-                              title={item.productName || ""}
-                              onClick={() => setPreviewImage(item.imageUrl)}
+                    <td>
+                      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                        {groupedItems.map((item, index) =>
+                          item.imageUrl ? (
+                            <div
+                              key={`${o._id}-${item.sku || index}`}
                               style={{
-                                width: 45,
-                                height: 45,
-                                objectFit: "cover",
-                                borderRadius: 8,
-                                border: "1px solid #e5e7eb",
-                                cursor: "pointer",
-                                display: "block",
+                                display: "flex",
+                                flexDirection: "column",
+                                alignItems: "center",
+                                gap: 4,
                               }}
-                            />
-                            {item.quantity > 1 && (
-                              <span
+                            >
+                              <img
+                                src={item.imageUrl}
+                                alt={item.productName || "product"}
+                                title={item.productName || ""}
+                                onClick={() => setPreviewImage(item.imageUrl)}
                                 style={{
-                                  fontSize: 12,
-                                  fontWeight: 700,
-                                  color: "#111827",
-                                  lineHeight: 1,
+                                  width: 45,
+                                  height: 45,
+                                  objectFit: "cover",
+                                  borderRadius: 8,
+                                  border: "1px solid #e5e7eb",
+                                  cursor: "pointer",
+                                  display: "block",
                                 }}
-                              >
-                                ({item.quantity})
-                              </span>
-                            )}
-                          </div>
-                        ) : null
-                      )}
-                    </div>
-                  </td>
-
-                  <td>{skuText || "-"}</td>
-                  <td>{o.customerName}</td>
-                  <td>{o.phone}</td>
-
-                  <td className="text-center">
-                    <div
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        gap: 6,
-                        flexWrap: "nowrap",
-                        whiteSpace: "nowrap",
-                      }}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => runRiskCheck(o)}
-                        disabled={isRunningRisk}
-                        style={{
-                          display: "inline-flex",
-                          alignItems: "center",
-                          justifyContent: "center",
-                          gap: 4,
-                          height: 26,
-                          padding: "0 8px",
-                          borderRadius: 999,
-                          border: "none",
-                          background: "#111827",
-                          color: "#ffffff",
-                          cursor: isRunningRisk ? "not-allowed" : "pointer",
-                          fontWeight: 600,
-                          fontSize: 11,
-                          opacity: isRunningRisk ? 0.7 : 1,
-                          whiteSpace: "nowrap",
-                          flexShrink: 0,
-                        }}
-                      >
-                        {isRunningRisk ? (
-                          <>
-                            <RefreshCw size={11} className="spin" />
-                            Run
-                          </>
-                        ) : (
-                          <>
-                            <Play size={11} />
-                            Run
-                          </>
+                              />
+                              {item.quantity > 1 && (
+                                <span
+                                  style={{
+                                    fontSize: 12,
+                                    fontWeight: 700,
+                                    color: "#111827",
+                                    lineHeight: 1,
+                                  }}
+                                >
+                                  ({item.quantity})
+                                </span>
+                              )}
+                            </div>
+                          ) : null
                         )}
-                      </button>
+                      </div>
+                    </td>
 
-                      <button
-                        type="button"
-                        className={getRiskBadgeClass(displayRisk.level)}
-                        onClick={() => {
-                          if (displayRisk.hasChecked) openRiskModal(o);
-                        }}
-                        disabled={!displayRisk.hasChecked}
+                    <td>{skuText || "-"}</td>
+                    <td>{o.customerName || "-"}</td>
+                    <td>{o.phone || "-"}</td>
+
+                    <td className="text-center">
+                      <div
                         style={{
-                          cursor: displayRisk.hasChecked ? "pointer" : "default",
-                          minWidth: 65,
-                          height: 26,
-                          display: "inline-flex",
+                          display: "flex",
                           alignItems: "center",
                           justifyContent: "center",
-                          fontSize: 11,
-                          fontWeight: 600,
+                          gap: 6,
+                          flexWrap: "nowrap",
                           whiteSpace: "nowrap",
-                          flexShrink: 0,
                         }}
-                        title={
-                          displayRisk.hasChecked
-                            ? `Last checked: ${formatDateTime(displayRisk.checkedAt)}`
-                            : "Unknown"
-                        }
                       >
-                        {displayRisk.hasChecked ? displayRisk.level : "Unknown"}
-                      </button>
-                    </div>
-                  </td>
+                        <button
+                          type="button"
+                          onClick={() => runRiskCheck(o)}
+                          disabled={isRunningRisk}
+                          style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            justifyContent: "center",
+                            gap: 4,
+                            height: 26,
+                            padding: "0 8px",
+                            borderRadius: 999,
+                            border: "none",
+                            background: "#111827",
+                            color: "#ffffff",
+                            cursor: isRunningRisk ? "not-allowed" : "pointer",
+                            fontWeight: 600,
+                            fontSize: 11,
+                            opacity: isRunningRisk ? 0.7 : 1,
+                            whiteSpace: "nowrap",
+                            flexShrink: 0,
+                          }}
+                        >
+                          {isRunningRisk ? (
+                            <>
+                              <RefreshCw size={11} className="spin" />
+                            </>
+                          ) : (
+                            <>
+                              <Play size={11} />
+                            </>
+                          )}
+                        </button>
 
-                  <td>{o.address || "-"}</td>
-                  <td className="text-center">{o.productPrice ?? "-"}</td>
-                  <td className="text-center">{o.deliveryCharge ?? "-"}</td>
-                  <td className="text-center">{o.total ?? "-"}</td>
-                  <td className="text-center">{qty}</td>
+                        <button
+                          type="button"
+                          className={getRiskBadgeClass(displayRisk.level)}
+                          onClick={() => {
+                            if (displayRisk.hasChecked) openRiskModal(o);
+                          }}
+                          disabled={!displayRisk.hasChecked}
+                          style={{
+                            cursor: displayRisk.hasChecked ? "pointer" : "default",
+                            minWidth: 65,
+                            height: 26,
+                            display: "inline-flex",
+                            alignItems: "center",
+                            justifyContent: "center",
+                            fontSize: 11,
+                            fontWeight: 600,
+                            whiteSpace: "nowrap",
+                            flexShrink: 0,
+                          }}
+                          title={
+                            displayRisk.hasChecked
+                              ? `Last checked: ${formatDateTime(displayRisk.checkedAt)}`
+                              : "Unknown"
+                          }
+                        >
+                          {displayRisk.hasChecked ? displayRisk.level : "Unknown"}
+                        </button>
+                      </div>
+                    </td>
 
-                  <td className="text-center">
-                    <select
-                      value={status}
-                      onChange={(e) => handleStatusChange(o, e.target.value)}
-                      disabled={statusLoadingId === o._id}
+                    <td>{o.address || "-"}</td>
+                    <td
                       style={{
-                        minWidth: 10,
-                        height: 28,
-                        border: "none",
-                        borderRadius: 999,
-                        padding: "0 12px",
-                        cursor: "pointer",
-                        fontWeight: 500,
-                        outline: "none",
-                        ...statusStyle,
+                        maxWidth: 240,
+                        whiteSpace: "normal",
+                        wordBreak: "break-word",
                       }}
                     >
-                      <option value="NEW">New</option>
-                      <option value="CONFIRM">Confirm</option>
-                      <option value="HOLD">Hold</option>
-                      <option value="CANCEL">Cancel</option>
-                    </select>
-                  </td>
+                      {o.orderNote || "-"}
+                    </td>
+                    <td className="text-center">{o.productPrice ?? "-"}</td>
+                    <td className="text-center">{o.deliveryCharge ?? "-"}</td>
+                    <td className="text-center">{o.total ?? "-"}</td>
+                    <td className="text-center">{qty}</td>
 
-                  <td>
-                    <div className="actions">
-                      <button
-                        className="icon-btn"
-                        title="Edit"
-                        onClick={() => openEdit(o)}
-                      >
-                        <Pencil size={16} />
-                      </button>
-
-                      <button
-                        className="icon-btn danger"
-                        title="Delete"
-                        onClick={() => {
-                          setDeleteId(o._id);
-                          setDeleteOrderNumber(o.orderId);
+                    <td className="text-center">
+                      <select
+                        value={status}
+                        onChange={(e) => handleStatusChange(o, e.target.value)}
+                        disabled={statusLoadingId === o._id}
+                        style={{
+                          minWidth: 110,
+                          height: 28,
+                          border: "none",
+                          borderRadius: 999,
+                          padding: "0 12px",
+                          cursor: "pointer",
+                          fontWeight: 500,
+                          outline: "none",
+                          ...statusStyle,
                         }}
                       >
-                        <Trash2 size={16} />
-                      </button>
-                    </div>
+                        <option value="NEW">New</option>
+                        <option value="CONFIRM">Confirm</option>
+                        <option value="HOLD">Hold</option>
+                        <option value="CANCEL">Cancel</option>
+                      </select>
+                    </td>
+
+                    <td>
+                      <div className="actions">
+                        <button
+                          className="icon-btn"
+                          title="Edit"
+                          onClick={() => openEdit(o)}
+                        >
+                          <Pencil size={16} />
+                        </button>
+
+                        <button
+                          className="icon-btn danger"
+                          title="Delete"
+                          onClick={() => {
+                            setDeleteId(o._id);
+                            setDeleteOrderNumber(o.orderId);
+                          }}
+                        >
+                          <Trash2 size={16} />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+
+              {!paginatedRows.length && (
+                <tr>
+                  <td colSpan={15} style={{ textAlign: "center", padding: 24 }}>
+                    No orders found
                   </td>
                 </tr>
-              );
-            })}
-
-            {!paginatedRows.length && (
-              <tr>
-                <td colSpan={14} style={{ textAlign: "center", padding: 24 }}>
-                  No orders found
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
+              )}
+            </tbody>
+          </table>
+        </div>
 
         <div
           style={{
@@ -1005,6 +1102,414 @@ export default function OrdersPage() {
           </div>
         </div>
       </Card>
+
+      {editOrder && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(15,23,42,0.4)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            zIndex: 10000,
+            padding: 16,
+          }}
+          onClick={closeEdit}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: "min(900px, 96vw)",
+              maxHeight: "94vh",
+              overflowY: "auto",
+              background: "#fff",
+              borderRadius: 20,
+              padding: 20,
+              boxShadow: "0 24px 80px rgba(0,0,0,0.24)",
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                marginBottom: 14,
+              }}
+            >
+              <h2 style={{ margin: 0, fontSize: 20, fontWeight: 800 }}>
+                Edit Order {editOrder.orderId}
+              </h2>
+
+              <button type="button" className="icon-btn danger" onClick={closeEdit}>
+                <X size={16} />
+              </button>
+            </div>
+
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "1fr 1fr",
+                gap: 14,
+                marginBottom: 14,
+              }}
+            >
+              <div>
+                <div style={{ fontWeight: 700, marginBottom: 6 }}>
+                  AC <span style={{ color: "#ef4444" }}>*</span>
+                </div>
+                <input
+                  value={editAC}
+                  onChange={(e) => setEditAC(e.target.value)}
+                  style={{
+                    ...inputStyle,
+                    border: !String(editAC || "").trim()
+                      ? "1px solid #ef4444"
+                      : inputStyle.border,
+                  }}
+                />
+              </div>
+
+              <div>
+                <div style={{ fontWeight: 700, marginBottom: 6 }}>Order Number</div>
+                <input value={editOrder.orderId || ""} disabled style={inputStyle} />
+              </div>
+
+              <div>
+                <div style={{ fontWeight: 700, marginBottom: 6 }}>Name</div>
+                <input
+                  value={editName}
+                  onChange={(e) => setEditName(e.target.value)}
+                  style={inputStyle}
+                />
+              </div>
+
+              <div>
+                <div style={{ fontWeight: 700, marginBottom: 6 }}>Phone</div>
+                <input
+                  value={editPhone}
+                  onChange={(e) => setEditPhone(e.target.value)}
+                  style={inputStyle}
+                />
+              </div>
+
+              <div style={{ gridColumn: "1 / -1" }}>
+                <div style={{ fontWeight: 700, marginBottom: 6 }}>Address</div>
+                <textarea
+                  value={editAddress}
+                  onChange={(e) => setEditAddress(e.target.value)}
+                  style={textareaStyle}
+                />
+              </div>
+            </div>
+
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                marginBottom: 10,
+              }}
+            >
+              <div style={{ fontSize: 18, fontWeight: 800 }}>Items</div>
+
+              <button type="button" style={primaryBtn} onClick={addItemBlock}>
+                <Plus size={16} style={{ marginRight: 6 }} />
+                Add Product
+              </button>
+            </div>
+
+            <div style={{ display: "grid", gap: 14 }}>
+              {editItems.map((item, index) => (
+                <div
+                  key={index}
+                  style={{
+                    border: "1px solid #e5e7eb",
+                    borderRadius: 16,
+                    padding: 14,
+                    display: "grid",
+                    gridTemplateColumns: "90px 1fr",
+                    gap: 14,
+                    alignItems: "start",
+                  }}
+                >
+                  <div style={{ position: "relative" }}>
+                    <div
+                      style={{
+                        width: 70,
+                        height: 90,
+                        borderRadius: 12,
+                        border: "1px solid #e5e7eb",
+                        overflow: "hidden",
+                        background: "#f8fafc",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                      }}
+                    >
+                      {item.imageUrl ? (
+                        <img
+                          src={item.imageUrl}
+                          alt={item.sku || "item"}
+                          style={{
+                            width: "100%",
+                            height: "100%",
+                            objectFit: "cover",
+                          }}
+                        />
+                      ) : (
+                        <span style={{ fontSize: 12, color: "#6b7280" }}>No image</span>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => removeItemBlock(index)}
+                      className="icon-btn danger"
+                      style={{
+                        position: "absolute",
+                        top: -10,
+                        right: -10,
+                        width: 28,
+                        height: 28,
+                        borderRadius: 999,
+                      }}
+                    >
+                      <X size={14} />
+                    </button>
+
+                    <div
+                      style={{
+                        marginTop: 8,
+                        fontSize: 13,
+                        fontWeight: 700,
+                        wordBreak: "break-word",
+                      }}
+                    >
+                      {item.sku || "-"}
+                    </div>
+                  </div>
+
+                  <div
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "1fr 1fr",
+                      gap: 12,
+                    }}
+                  >
+                    <div>
+                      <div style={{ fontWeight: 700, marginBottom: 6 }}>SKU</div>
+                      <input
+                        value={item.sku}
+                        onChange={(e) =>
+                          updateItemField(index, "sku", e.target.value)
+                        }
+                        style={inputStyle}
+                      />
+                    </div>
+
+                    <div>
+                      <div style={{ fontWeight: 700, marginBottom: 6 }}>Quantity</div>
+                      <input
+                        type="number"
+                        min="1"
+                        value={item.quantity}
+                        onChange={(e) =>
+                          updateItemField(index, "quantity", e.target.value)
+                        }
+                        style={inputStyle}
+                      />
+                    </div>
+
+                    <div>
+                      <div style={{ fontWeight: 700, marginBottom: 6 }}>Price</div>
+                      <input
+                        type="number"
+                        min="0"
+                        value={item.price}
+                        onChange={(e) =>
+                          updateItemField(index, "price", e.target.value)
+                        }
+                        style={inputStyle}
+                      />
+                    </div>
+
+                    <div>
+                      <div style={{ fontWeight: 700, marginBottom: 6 }}>
+                        Change / Add Image
+                      </div>
+                      <label
+                        style={{
+                          ...inputStyle,
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "center",
+                          cursor: "pointer",
+                          gap: 8,
+                        }}
+                      >
+                        <Upload size={14} />
+                        Upload
+                        <input
+                          type="file"
+                          accept="image/*"
+                          style={{ display: "none" }}
+                          onChange={(e) =>
+                            handleItemImageChange(index, e.target.files?.[0])
+                          }
+                        />
+                      </label>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "repeat(4, 1fr)",
+                gap: 12,
+                marginTop: 14,
+              }}
+            >
+              <div>
+                <div style={{ fontWeight: 700, marginBottom: 6 }}>Total Quantity</div>
+                <input value={totalQty} disabled style={inputStyle} />
+              </div>
+
+              <div>
+                <div style={{ fontWeight: 700, marginBottom: 6 }}>Total Price</div>
+                <input value={totalProductPrice} disabled style={inputStyle} />
+              </div>
+
+              <div>
+                <div style={{ fontWeight: 700, marginBottom: 6 }}>
+                  Delivery Charge (DC)
+                </div>
+                <input
+                  type="number"
+                  min="0"
+                  value={editDC}
+                  onChange={(e) => setEditDC(e.target.value)}
+                  style={inputStyle}
+                />
+              </div>
+
+              <div>
+                <div style={{ fontWeight: 700, marginBottom: 6 }}>Total Amount</div>
+                <input value={finalTotal} disabled style={inputStyle} />
+              </div>
+            </div>
+
+            <div style={{ marginTop: 14 }}>
+              <div style={{ fontWeight: 700, marginBottom: 6 }}>
+                Change Comment <span style={{ color: "#ef4444" }}>*</span>
+              </div>
+              <textarea
+                value={editChangeComment}
+                onChange={(e) => setEditChangeComment(e.target.value)}
+                style={{
+                  ...textareaStyle,
+                  border: !String(editChangeComment || "").trim()
+                    ? "1px solid #ef4444"
+                    : textareaStyle.border,
+                }}
+                placeholder="Write your internal change comment"
+              />
+            </div>
+
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "flex-end",
+                gap: 10,
+                marginTop: 18,
+                flexWrap: "wrap",
+              }}
+            >
+              <button
+                type="button"
+                onClick={applyUpdate}
+                disabled={editSaving || discordSending}
+                style={primaryBtn}
+              >
+                {editSaving ? "Saving..." : "Apply"}
+              </button>
+
+              <button
+                type="button"
+                onClick={closeEdit}
+                disabled={editSaving || discordSending}
+                style={secondaryBtn}
+              >
+                Cancel
+              </button>
+
+              <button
+                type="button"
+                onClick={sendDiscordAfterSave}
+                disabled={editSaving || discordSending}
+                style={primaryBtn}
+              >
+                {discordSending ? "Sending..." : "Send Discord"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {deleteId && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(0,0,0,0.45)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            zIndex: 10001,
+            padding: 20,
+          }}
+          onClick={() => {
+            setDeleteId(null);
+            setDeleteOrderNumber("");
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: "min(420px, 96vw)",
+              background: "#fff",
+              borderRadius: 16,
+              boxShadow: "0 20px 60px rgba(0,0,0,0.24)",
+              padding: 24,
+            }}
+          >
+            <h3 style={{ marginTop: 0 }}>Delete Order</h3>
+            <p style={{ marginBottom: 18 }}>
+              Are you sure you want to delete <b>{deleteOrderNumber}</b>?
+            </p>
+
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 12 }}>
+              <button
+                type="button"
+                onClick={() => {
+                  setDeleteId(null);
+                  setDeleteOrderNumber("");
+                }}
+                style={secondaryBtn}
+              >
+                Cancel
+              </button>
+
+              <button type="button" onClick={() => remove(deleteId)} style={dangerBtn}>
+                Delete
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {cancelModalOrder && (
         <div
@@ -1110,15 +1615,7 @@ export default function OrdersPage() {
                 type="button"
                 onClick={submitCancelOrder}
                 disabled={cancelSubmitting}
-                style={{
-                  background: "#ef4444",
-                  color: "#fff",
-                  padding: "10px 16px",
-                  border: "none",
-                  borderRadius: 10,
-                  cursor: "pointer",
-                  fontWeight: 700,
-                }}
+                style={dangerBtn}
               >
                 {cancelSubmitting ? "Sending..." : "Send Discord"}
               </button>
@@ -1339,12 +1836,7 @@ export default function OrdersPage() {
                       Reports
                     </div>
 
-                    <div
-                      style={{
-                        display: "grid",
-                        gap: 10,
-                      }}
-                    >
+                    <div style={{ display: "grid", gap: 10 }}>
                       {riskData.reports.map((report, index) => (
                         <div
                           key={report.id || index}
@@ -1353,42 +1845,17 @@ export default function OrdersPage() {
                             border: "1px solid #fed7aa",
                             borderRadius: 12,
                             padding: 12,
+                            color: "#111827",
                           }}
                         >
-                          <div
-                            style={{
-                              fontWeight: 700,
-                              color: "#111827",
-                              marginBottom: 4,
-                            }}
-                          >
-                            {report.name || "Reported Case"}
+                          <div style={{ fontWeight: 700, marginBottom: 6 }}>
+                            {report.name || "Report"}
                           </div>
-
-                          <div
-                            style={{
-                              fontSize: 14,
-                              color: "#374151",
-                              marginBottom: 6,
-                            }}
-                          >
+                          <div style={{ fontSize: 14, marginBottom: 6 }}>
                             {report.details || "-"}
                           </div>
-
-                          <div
-                            style={{
-                              display: "flex",
-                              gap: 14,
-                              flexWrap: "wrap",
-                              fontSize: 12,
-                              color: "#6b7280",
-                              fontWeight: 600,
-                            }}
-                          >
-                            <span>Courier: {report.courierName || "-"}</span>
-                            <span>
-                              Date: {report.created_at ? formatDateTime(report.created_at) : "-"}
-                            </span>
+                          <div style={{ fontSize: 12, color: "#6b7280" }}>
+                            {report.courierName || "-"} | {report.created_at || "-"}
                           </div>
                         </div>
                       ))}
@@ -1402,40 +1869,12 @@ export default function OrdersPage() {
       )}
 
       {previewImage && (
-        <div
-          onClick={() => setPreviewImage("")}
-          style={{
-            position: "fixed",
-            inset: 0,
-            background: "rgba(0,0,0,0.65)",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            zIndex: 9999,
-            padding: 20,
-          }}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            style={{
-              position: "relative",
-              background: "#fff",
-              padding: 16,
-              borderRadius: 16,
-              maxWidth: "90vw",
-              maxHeight: "90vh",
-            }}
-          >
+        <div className="image-modal-overlay" onClick={() => setPreviewImage("")}>
+          <div className="image-modal-box" onClick={(e) => e.stopPropagation()}>
             <button
               type="button"
-              className="icon-btn danger"
+              className="image-modal-close"
               onClick={() => setPreviewImage("")}
-              style={{
-                position: "absolute",
-                top: 10,
-                right: 10,
-                zIndex: 2,
-              }}
             >
               <X size={18} />
             </button>
@@ -1443,464 +1882,8 @@ export default function OrdersPage() {
             <img
               src={previewImage}
               alt="Preview"
-              style={{
-                maxWidth: "80vw",
-                maxHeight: "80vh",
-                objectFit: "contain",
-                borderRadius: 12,
-                display: "block",
-              }}
+              className="image-modal-preview"
             />
-          </div>
-        </div>
-      )}
-
-      {deleteId && (
-        <div
-          style={{
-            position: "fixed",
-            inset: 0,
-            background: "rgba(0,0,0,0.45)",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            zIndex: 9999,
-          }}
-        >
-          <div
-            style={{
-              background: "#fff",
-              padding: 30,
-              borderRadius: 14,
-              width: 340,
-              textAlign: "center",
-              boxShadow: "0 10px 40px rgba(0,0,0,0.2)",
-            }}
-          >
-            <h3 style={{ marginBottom: 15 }}>Delete Order</h3>
-
-            <p style={{ fontSize: 15, color: "#374151", lineHeight: 1.6 }}>
-              Are you sure you want to delete order <b>{deleteOrderNumber}</b>?
-            </p>
-
-            <div
-              style={{
-                display: "flex",
-                justifyContent: "center",
-                gap: 12,
-                marginTop: 20,
-              }}
-            >
-              <button
-                onClick={() => {
-                  setDeleteId(null);
-                  setDeleteOrderNumber("");
-                }}
-                style={{
-                  background: "#e5e7eb",
-                  color: "#111827",
-                  padding: "8px 16px",
-                  border: "none",
-                  borderRadius: 8,
-                  cursor: "pointer",
-                  fontWeight: 600,
-                }}
-              >
-                Cancel
-              </button>
-
-              <button
-                onClick={() => remove(deleteId)}
-                style={{
-                  background: "#ef4444",
-                  color: "#fff",
-                  padding: "8px 16px",
-                  border: "none",
-                  borderRadius: 8,
-                  cursor: "pointer",
-                  fontWeight: 600,
-                }}
-              >
-                Delete
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {editOrder && (
-        <div
-          style={{
-            position: "fixed",
-            inset: 0,
-            background: "rgba(0,0,0,0.55)",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            zIndex: 10000,
-            padding: 20,
-          }}
-        >
-          <div
-            style={{
-              background: "#fff",
-              width: "min(1200px, 96vw)",
-              maxHeight: "92vh",
-              overflowY: "auto",
-              borderRadius: 18,
-              padding: 24,
-              boxShadow: "0 20px 60px rgba(0,0,0,0.24)",
-            }}
-          >
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                marginBottom: 20,
-              }}
-            >
-              <h3 style={{ margin: 0 }}>Edit Order {editOrder.orderId}</h3>
-              <button className="icon-btn danger" onClick={closeEdit}>
-                <X size={18} />
-              </button>
-            </div>
-
-            <div
-              style={{
-                display: "grid",
-                gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
-                gap: 16,
-                marginBottom: 20,
-              }}
-            >
-              <div>
-                <label style={{ display: "block", fontWeight: 700, marginBottom: 6 }}>
-                  AC
-                </label>
-                <input
-                  value={editAC}
-                  onChange={(e) => setEditAC(e.target.value)}
-                  style={inputStyle}
-                />
-              </div>
-
-              <div>
-                <label style={{ display: "block", fontWeight: 700, marginBottom: 6 }}>
-                  Order Number
-                </label>
-                <input value={editOrder.orderId || ""} disabled style={inputStyleDisabled} />
-              </div>
-
-              <div>
-                <label style={{ display: "block", fontWeight: 700, marginBottom: 6 }}>
-                  Name
-                </label>
-                <input
-                  value={editName}
-                  onChange={(e) => setEditName(e.target.value)}
-                  style={inputStyle}
-                />
-              </div>
-
-              <div>
-                <label style={{ display: "block", fontWeight: 700, marginBottom: 6 }}>
-                  Phone
-                </label>
-                <input value={editOrder.phone || ""} disabled style={inputStyleDisabled} />
-              </div>
-
-              <div style={{ gridColumn: "1 / -1" }}>
-                <label style={{ display: "block", fontWeight: 700, marginBottom: 6 }}>
-                  Address
-                </label>
-                <textarea
-                  value={editAddress}
-                  onChange={(e) => setEditAddress(e.target.value)}
-                  style={textareaStyle}
-                />
-              </div>
-            </div>
-
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                marginBottom: 14,
-                gap: 12,
-                flexWrap: "wrap",
-              }}
-            >
-              <h4 style={{ margin: 0 }}>Items</h4>
-              <button
-                type="button"
-                onClick={addItemBlock}
-                className="primary-btn small"
-                style={{ display: "inline-flex", gap: 8, alignItems: "center" }}
-              >
-                <Plus size={16} />
-                Add Image
-              </button>
-            </div>
-
-            <div
-              style={{
-                display: "grid",
-                gap: 16,
-                marginBottom: 20,
-              }}
-            >
-              {editItems.map((item, index) => (
-                <div
-                  key={index}
-                  style={{
-                    border: "1px solid #e5e7eb",
-                    borderRadius: 16,
-                    padding: 14,
-                    display: "grid",
-                    gridTemplateColumns: "130px 1fr",
-                    gap: 14,
-                    alignItems: "start",
-                  }}
-                >
-                  <div>
-                    <div
-                      style={{
-                        position: "relative",
-                        width: 96,
-                        height: 96,
-                        margin: "0 auto",
-                        borderRadius: 12,
-                        overflow: "hidden",
-                        border: "1px solid #d1d5db",
-                        background: "#f8fafc",
-                      }}
-                    >
-                      {item.imageUrl ? (
-                        <img
-                          src={item.imageUrl}
-                          alt={item.sku || "item"}
-                          onClick={() => setPreviewImage(item.imageUrl)}
-                          style={{
-                            width: "100%",
-                            height: "100%",
-                            objectFit: "cover",
-                            display: "block",
-                            cursor: "pointer",
-                          }}
-                        />
-                      ) : (
-                        <div
-                          style={{
-                            width: "100%",
-                            height: "100%",
-                            display: "grid",
-                            placeItems: "center",
-                            color: "#6b7280",
-                            fontWeight: 700,
-                            fontSize: 14,
-                          }}
-                        >
-                          No Image
-                        </div>
-                      )}
-
-                      <button
-                        type="button"
-                        onClick={() => removeItemBlock(index)}
-                        className="icon-btn danger"
-                        style={{
-                          position: "absolute",
-                          top: 6,
-                          right: 6,
-                          zIndex: 2,
-                        }}
-                      >
-                        <X size={14} />
-                      </button>
-                    </div>
-
-                    <div
-                      style={{
-                        marginTop: 8,
-                        textAlign: "center",
-                        fontWeight: 700,
-                        fontSize: 14,
-                        wordBreak: "break-word",
-                      }}
-                    >
-                      {item.sku || "SKU ID"}
-                    </div>
-                  </div>
-
-                  <div
-                    style={{
-                      display: "grid",
-                      gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
-                      gap: 12,
-                      alignContent: "start",
-                    }}
-                  >
-                    <div>
-                      <label style={{ display: "block", fontWeight: 700, marginBottom: 6 }}>
-                        SKU
-                      </label>
-                      <input
-                        value={item.sku}
-                        onChange={(e) => updateItemField(index, "sku", e.target.value)}
-                        style={inputStyle}
-                      />
-                    </div>
-
-                    <div>
-                      <label style={{ display: "block", fontWeight: 700, marginBottom: 6 }}>
-                        Quantity
-                      </label>
-                      <input
-                        type="number"
-                        min="1"
-                        value={item.quantity}
-                        onChange={(e) => updateItemField(index, "quantity", e.target.value)}
-                        style={inputStyle}
-                      />
-                    </div>
-
-                    <div>
-                      <label style={{ display: "block", fontWeight: 700, marginBottom: 6 }}>
-                        Price
-                      </label>
-                      <input
-                        type="number"
-                        min="0"
-                        value={item.price}
-                        onChange={(e) => updateItemField(index, "price", e.target.value)}
-                        placeholder=""
-                        style={inputStyle}
-                      />
-                    </div>
-
-                    <div>
-                      <label style={{ display: "block", fontWeight: 700, marginBottom: 6 }}>
-                        Change / Add Image
-                      </label>
-                      <label style={uploadStyle}>
-                        <Upload size={16} />
-                        Upload
-                        <input
-                          type="file"
-                          accept="image/*"
-                          style={{ display: "none" }}
-                          onChange={(e) => handleItemImageChange(index, e.target.files?.[0])}
-                        />
-                      </label>
-                    </div>
-                  </div>
-                </div>
-              ))}
-
-              {!editItems.length && (
-                <div
-                  style={{
-                    border: "1px dashed #cbd5e1",
-                    borderRadius: 16,
-                    padding: 24,
-                    textAlign: "center",
-                    color: "#64748b",
-                    fontWeight: 700,
-                  }}
-                >
-                  No items. Click "Add Image".
-                </div>
-              )}
-            </div>
-
-            <div
-              style={{
-                display: "grid",
-                gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
-                gap: 16,
-                marginBottom: 20,
-              }}
-            >
-              <div>
-                <label style={{ display: "block", fontWeight: 700, marginBottom: 6 }}>
-                  Total Quantity
-                </label>
-                <input value={totalQty} disabled style={inputStyleDisabled} />
-              </div>
-
-              <div>
-                <label style={{ display: "block", fontWeight: 700, marginBottom: 6 }}>
-                  Total Price
-                </label>
-                <input value={totalProductPrice} disabled style={inputStyleDisabled} />
-              </div>
-
-              <div>
-                <label style={{ display: "block", fontWeight: 700, marginBottom: 6 }}>
-                  Delivery Charge (DC)
-                </label>
-                <input
-                  type="number"
-                  min="0"
-                  value={editDC}
-                  onChange={(e) => setEditDC(e.target.value)}
-                  style={inputStyle}
-                />
-              </div>
-
-              <div>
-                <label style={{ display: "block", fontWeight: 700, marginBottom: 6 }}>
-                  Total Amount
-                </label>
-                <input value={finalTotal} disabled style={inputStyleDisabled} />
-              </div>
-
-              <div style={{ gridColumn: "1 / -1" }}>
-                <label style={{ display: "block", fontWeight: 700, marginBottom: 6 }}>
-                  Note
-                </label>
-                <textarea
-                  value={editNote}
-                  onChange={(e) => setEditNote(e.target.value)}
-                  style={textareaStyle}
-                />
-              </div>
-            </div>
-
-            <div
-              style={{
-                display: "flex",
-                justifyContent: "flex-end",
-                gap: 12,
-                flexWrap: "wrap",
-              }}
-            >
-              <button
-                onClick={applyUpdate}
-                className="primary-btn"
-                disabled={editSaving || discordSending}
-              >
-                {editSaving ? "Saving..." : "Apply"}
-              </button>
-
-              <button
-                onClick={closeEdit}
-                disabled={editSaving || discordSending}
-                style={secondaryBtn}
-              >
-                Cancel
-              </button>
-
-              <button
-                onClick={sendDiscordAfterSave}
-                disabled={editSaving || discordSending}
-                style={discordBtn}
-              >
-                {discordSending ? "Sending..." : "Send Discord"}
-              </button>
-            </div>
           </div>
         </div>
       )}
@@ -1910,18 +1893,12 @@ export default function OrdersPage() {
 
 const inputStyle = {
   width: "100%",
-  height: 40,
+  height: 42,
   border: "1px solid #d1d5db",
   borderRadius: 10,
   padding: "0 12px",
   outline: "none",
   background: "#fff",
-};
-
-const inputStyleDisabled = {
-  ...inputStyle,
-  background: "#f3f4f6",
-  color: "#6b7280",
 };
 
 const textareaStyle = {
@@ -1929,42 +1906,7 @@ const textareaStyle = {
   minHeight: 90,
   border: "1px solid #d1d5db",
   borderRadius: 10,
-  padding: "10px 12px",
+  padding: "12px 14px",
   outline: "none",
-  background: "#fff",
   resize: "vertical",
-};
-
-const uploadStyle = {
-  width: "100%",
-  height: 40,
-  border: "1px solid #d1d5db",
-  borderRadius: 10,
-  padding: "0 12px",
-  background: "#fff",
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "center",
-  gap: 8,
-  cursor: "pointer",
-};
-
-const secondaryBtn = {
-  background: "#e5e7eb",
-  color: "#111827",
-  padding: "10px 16px",
-  border: "none",
-  borderRadius: 10,
-  cursor: "pointer",
-  fontWeight: 700,
-};
-
-const discordBtn = {
-  background: "#5865f2",
-  color: "#fff",
-  padding: "10px 16px",
-  border: "none",
-  borderRadius: 10,
-  cursor: "pointer",
-  fontWeight: 700,
 };

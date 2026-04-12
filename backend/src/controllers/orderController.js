@@ -8,6 +8,24 @@ import { fetchBdCourierRiskByPhone } from "../utils/bdCourier.js";
 import { sendChangeRequestDiscord } from "../utils/changeRequestDiscordWebhook.js";
 import { sendCancelOrderDiscord } from "../utils/cancelOrderDiscord.js";
 import { processDiscordQueue } from "../utils/discordQueue.js";
+import {
+  insertOrderToGoogleSheet,
+  sendToGoogleSheet,
+} from "../utils/sendGoogleSheet.js";
+
+const ALLOWED_STATUSES = ["NEW", "CONFIRM", "HOLD", "CANCEL"];
+
+function normalizeStatus(value, fallback = "NEW") {
+  const raw = String(value || "").trim().toUpperCase();
+
+  if (ALLOWED_STATUSES.includes(raw)) return raw;
+
+  if (raw === "PENDING") return "NEW";
+  if (raw === "CONFIRMED") return "CONFIRM";
+  if (raw === "CANCELLED") return "CANCEL";
+
+  return fallback;
+}
 
 function parseOrderDateText(orderDateText) {
   if (!orderDateText) return null;
@@ -76,11 +94,11 @@ async function syncCustomerFromOrder(order) {
 
   const totalOrders = confirmedOrders.length;
   const totalQuantity = confirmedOrders.reduce(
-    (sum, currentOrder) => sum + sumItemQty(currentOrder.items),
+    (s, o) => s + sumItemQty(o.items),
     0
   );
   const totalAmount = confirmedOrders.reduce(
-    (sum, currentOrder) => sum + Number(currentOrder.total || 0),
+    (s, o) => s + Number(o.total || 0),
     0
   );
 
@@ -137,8 +155,7 @@ function sanitizeItem(item = {}) {
     price: Math.max(0, Number(item.price || 0)),
     imageUrl: String(item.imageUrl || "").trim(),
     imagePublicId: String(item.imagePublicId || "").trim(),
-    imageFileData:
-      typeof item.imageFileData === "string" ? item.imageFileData : "",
+    imageFileData: item.imageFileData || "",
   };
 }
 
@@ -212,8 +229,11 @@ export async function syncOrder(req, res) {
     payload.deliveryCharge = Math.max(0, Number(payload.deliveryCharge || 0));
     payload.total = payload.productPrice + payload.deliveryCharge;
 
-    if (!payload.status) payload.status = "NEW";
+    payload.status = normalizeStatus(payload.status, "NEW");
+
     if (payload.cancelComment === undefined) payload.cancelComment = "";
+    if (payload.orderNote === undefined) payload.orderNote = "";
+    if (payload.changeComment === undefined) payload.changeComment = "";
 
     const order = await Order.findOneAndUpdate(
       { orderId: payload.orderId },
@@ -227,10 +247,12 @@ export async function syncOrder(req, res) {
         upsert: true,
         new: true,
         setDefaultsOnInsert: true,
+        runValidators: true,
       }
     );
 
     await syncCustomerFromOrder(order);
+    await insertOrderToGoogleSheet(order);
 
     processDiscordQueue().catch((error) => {
       console.error("processDiscordQueue trigger error:", error);
@@ -239,6 +261,7 @@ export async function syncOrder(req, res) {
     return res.status(201).json({
       message: "Order synced",
       orderId: order.orderId,
+      order,
     });
   } catch (error) {
     console.error("syncOrder error:", error);
@@ -251,17 +274,22 @@ export async function syncOrder(req, res) {
 
 export async function listOrders(req, res) {
   try {
-    const { search = "" } = req.query;
+    const { search = "", status = "" } = req.query;
 
-    const filter = search
-      ? {
-          $or: [
-            { orderId: new RegExp(search, "i") },
-            { customerName: new RegExp(search, "i") },
-            { phone: new RegExp(search, "i") },
-          ],
-        }
-      : {};
+    const filter = {};
+
+    if (String(search).trim()) {
+      filter.$or = [
+        { orderId: new RegExp(search, "i") },
+        { customerName: new RegExp(search, "i") },
+        { phone: new RegExp(search, "i") },
+      ];
+    }
+
+    if (String(status).trim()) {
+      filter.status = normalizeStatus(status, "");
+      if (!filter.status) delete filter.status;
+    }
 
     const orders = await Order.find(filter).lean();
 
@@ -274,10 +302,7 @@ export async function listOrders(req, res) {
     return res.json(orders);
   } catch (error) {
     console.error("listOrders error:", error);
-    return res.status(500).json({
-      message: "Failed to load orders",
-      error: error.message,
-    });
+    return res.status(500).json({ message: "Failed to load orders" });
   }
 }
 
@@ -292,10 +317,7 @@ export async function getOrder(req, res) {
     return res.json(order);
   } catch (error) {
     console.error("getOrder error:", error);
-    return res.status(500).json({
-      message: "Failed to load order",
-      error: error.message,
-    });
+    return res.status(500).json({ message: "Failed to load order" });
   }
 }
 
@@ -353,18 +375,16 @@ export async function checkOrderRisk(req, res) {
       : [];
 
     order.riskRaw = riskData.raw || null;
+    order.status = normalizeStatus(order.status, "NEW");
 
     await order.save();
+    await sendToGoogleSheet(order);
 
-    try {
-      await logAction({
-        userName: req.user?.name || "Unknown User",
-        action: `Check Risk ${order.orderId} | ${order.riskLevel}`,
-        ipAddress: req.ip,
-      });
-    } catch (logError) {
-      console.error("logAction failed:", logError.message);
-    }
+    await logAction({
+      userName: req.user.name,
+      action: `Check Risk ${order.orderId} | ${order.riskLevel}`,
+      ipAddress: req.ip,
+    });
 
     return res.json({
       message: "Risk checked successfully",
@@ -417,8 +437,10 @@ export async function updateOrder(req, res) {
     const {
       acId,
       customerName,
+      phone,
       address,
       orderNote,
+      changeComment,
       deliveryCharge,
       items = [],
       removedImages = [],
@@ -426,71 +448,46 @@ export async function updateOrder(req, res) {
       status,
     } = req.body;
 
-    console.log("updateOrder req.body:", {
-      orderId: req.params.id,
-      acId,
-      customerName,
-      address,
-      orderNote,
-      deliveryCharge,
-      status,
-      sendDiscord,
-      itemsIsArray: Array.isArray(items),
-      itemsCount: Array.isArray(items) ? items.length : 0,
-      removedImagesIsArray: Array.isArray(removedImages),
-      removedImagesCount: Array.isArray(removedImages) ? removedImages.length : 0,
-    });
-
     const oldOrder = await Order.findById(req.params.id);
 
     if (!oldOrder) {
       return res.status(404).json({ message: "Order not found" });
     }
 
-    if (Array.isArray(removedImages)) {
-      for (const publicId of removedImages) {
-        if (!isCloudinaryOrderImage(publicId)) continue;
+    for (const publicId of removedImages) {
+      if (!isCloudinaryOrderImage(publicId)) continue;
 
-        try {
-          await cloudinary.uploader.destroy(publicId);
-        } catch (error) {
-          console.error("Cloudinary delete failed:", publicId, error.message);
-        }
+      try {
+        await cloudinary.uploader.destroy(publicId);
+      } catch (error) {
+        console.error("Cloudinary delete failed:", publicId, error.message);
       }
     }
 
     const finalItems = [];
 
-    for (const rawItem of Array.isArray(items) ? items : []) {
+    for (const rawItem of items) {
       const item = sanitizeItem(rawItem);
 
       let imageUrl = item.imageUrl;
       let imagePublicId = item.imagePublicId;
 
       if (item.imageFileData) {
-        try {
-          if (isCloudinaryOrderImage(item.imagePublicId)) {
-            try {
-              await cloudinary.uploader.destroy(item.imagePublicId);
-            } catch (error) {
-              console.error(
-                "Old image delete failed:",
-                item.imagePublicId,
-                error.message
-              );
-            }
+        if (isCloudinaryOrderImage(item.imagePublicId)) {
+          try {
+            await cloudinary.uploader.destroy(item.imagePublicId);
+          } catch (error) {
+            console.error(
+              "Old image delete failed:",
+              item.imagePublicId,
+              error.message
+            );
           }
-
-          const uploaded = await uploadBase64ToCloudinary(item.imageFileData);
-          imageUrl = uploaded.imageUrl;
-          imagePublicId = uploaded.imagePublicId;
-        } catch (uploadError) {
-          console.error("Cloudinary upload failed:", uploadError);
-          return res.status(400).json({
-            message: "Image upload failed",
-            error: uploadError.message,
-          });
         }
+
+        const uploaded = await uploadBase64ToCloudinary(item.imageFileData);
+        imageUrl = uploaded.imageUrl;
+        imagePublicId = uploaded.imagePublicId;
       }
 
       finalItems.push({
@@ -527,41 +524,36 @@ export async function updateOrder(req, res) {
     const finalDeliveryCharge = Math.max(0, Number(deliveryCharge || 0));
     const total = productPrice + finalDeliveryCharge;
 
-    oldOrder.acId = acId || "";
-    oldOrder.customerName = customerName || oldOrder.customerName;
-    oldOrder.address = address || "";
-    oldOrder.orderNote = orderNote || "";
+    oldOrder.acId = acId ?? oldOrder.acId ?? "";
+    oldOrder.customerName = customerName ?? oldOrder.customerName ?? "";
+    oldOrder.phone = phone ?? oldOrder.phone ?? "";
+    oldOrder.normalizedPhone = normalizePhone(oldOrder.phone);
+    oldOrder.address = address ?? "";
+    oldOrder.orderNote = orderNote ?? oldOrder.orderNote ?? "";
+    oldOrder.changeComment = changeComment ?? oldOrder.changeComment ?? "";
     oldOrder.deliveryCharge = finalDeliveryCharge;
     oldOrder.productPrice = productPrice;
     oldOrder.total = total;
     oldOrder.items = cleanItems;
 
-    if (status && ["NEW", "CONFIRM", "HOLD", "CANCEL"].includes(status)) {
-      oldOrder.status = status;
+    if (status !== undefined) {
+      oldOrder.status = normalizeStatus(status, oldOrder.status || "NEW");
+    } else {
+      oldOrder.status = normalizeStatus(oldOrder.status, "NEW");
     }
 
     await oldOrder.save();
+    await sendToGoogleSheet(oldOrder);
     await syncCustomerFromOrder(oldOrder);
 
-    try {
-      await logAction({
-        userName: req.user?.name || "Unknown User",
-        action: `Edit Order ${oldOrder.orderId} | Qty ${totalQty}`,
-        ipAddress: req.ip,
-      });
-    } catch (logError) {
-      console.error("logAction failed:", logError.message);
-    }
+    await logAction({
+      userName: req.user.name,
+      action: `Edit Order ${oldOrder.orderId} | Qty ${totalQty}`,
+      ipAddress: req.ip,
+    });
 
     if (sendDiscord) {
-      try {
-        await sendChangeRequestDiscord(oldOrder);
-      } catch (discordError) {
-        console.error(
-          "sendChangeRequestDiscord failed:",
-          discordError.message
-        );
-      }
+      await sendChangeRequestDiscord(oldOrder);
     }
 
     return res.json({
@@ -569,11 +561,10 @@ export async function updateOrder(req, res) {
       totalQuantity: totalQty,
     });
   } catch (error) {
-    console.error("updateOrder error full:", error);
+    console.error("updateOrder error:", error);
     return res.status(500).json({
       message: "Failed to update order",
       error: error.message,
-      stack: process.env.NODE_ENV !== "production" ? error.stack : undefined,
     });
   }
 }
@@ -598,24 +589,16 @@ export async function cancelOrder(req, res) {
     order.cancelComment = String(cancelComment).trim();
 
     await order.save();
-
+    await sendToGoogleSheet(order);
     await syncCustomerFromOrder(order);
 
-    try {
-      await logAction({
-        userName: req.user?.name || "Unknown User",
-        action: `Cancel Order ${order.orderId}`,
-        ipAddress: req.ip,
-      });
-    } catch (logError) {
-      console.error("logAction failed:", logError.message);
-    }
+    await logAction({
+      userName: req.user.name,
+      action: `Cancel Order ${order.orderId}`,
+      ipAddress: req.ip,
+    });
 
-    try {
-      await sendCancelOrderDiscord(order);
-    } catch (discordError) {
-      console.error("sendCancelOrderDiscord failed:", discordError.message);
-    }
+    await sendCancelOrderDiscord(order);
 
     return res.json({
       message: "Order cancelled successfully",
@@ -623,10 +606,7 @@ export async function cancelOrder(req, res) {
     });
   } catch (error) {
     console.error("cancelOrder error:", error);
-    return res.status(500).json({
-      message: "Failed to cancel order",
-      error: error.message,
-    });
+    return res.status(500).json({ message: "Failed to cancel order" });
   }
 }
 
@@ -660,9 +640,7 @@ export async function deleteOrder(req, res) {
       const orders = await Order.find({
         normalizedPhone: phone,
         status: "CONFIRM",
-      }).sort({
-        orderDate: 1,
-      });
+      }).sort({ orderDate: 1 });
 
       const customer = await Customer.findOne({ phone });
 
@@ -672,11 +650,11 @@ export async function deleteOrder(req, res) {
         } else {
           customer.totalOrders = orders.length;
           customer.totalQuantity = orders.reduce(
-            (sum, currentOrder) => sum + sumItemQty(currentOrder.items),
+            (s, o) => s + sumItemQty(o.items),
             0
           );
           customer.totalAmount = orders.reduce(
-            (sum, currentOrder) => sum + Number(currentOrder.total || 0),
+            (s, o) => s + Number(o.total || 0),
             0
           );
           customer.firstOrderDate = orders[0].orderDate;
@@ -686,22 +664,15 @@ export async function deleteOrder(req, res) {
       }
     }
 
-    try {
-      await logAction({
-        userName: req.user?.name || "Unknown User",
-        action: `Delete Order ${order.orderId}`,
-        ipAddress: req.ip,
-      });
-    } catch (logError) {
-      console.error("logAction failed:", logError.message);
-    }
+    await logAction({
+      userName: req.user.name,
+      action: `Delete Order ${order.orderId}`,
+      ipAddress: req.ip,
+    });
 
     return res.json({ message: "Order deleted" });
   } catch (error) {
     console.error("deleteOrder error:", error);
-    return res.status(500).json({
-      message: "Failed to delete order",
-      error: error.message,
-    });
+    return res.status(500).json({ message: "Failed to delete order" });
   }
 }

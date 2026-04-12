@@ -16,10 +16,10 @@ const router = Router();
 router.post("/", syncOrder);
 router.get("/", protect, listOrders);
 
-// old direct phone-based route (keep it if you want)
+// old direct phone-based route
 router.get("/risk/:phone", protect, getOrderRiskDetails);
 
-// new manual check route for one order row
+// manual check route for one order row
 router.post("/:id/check-risk", protect, checkOrderRisk);
 
 // get saved risk details from order

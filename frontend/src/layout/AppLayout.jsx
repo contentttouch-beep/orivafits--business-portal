@@ -52,33 +52,45 @@ export default function AppLayout() {
 
   return (
     <div className="layout">
-      <aside className={`sidebar ${open ? "open" : ""}`}>
-        <div className="brand">Oriva</div>
+<aside className={`sidebar ${open ? "open" : ""}`}>
 
-        <nav className="sidebar-menu">
-          {allowedLinks.map(({ to, label, Icon }) => (
-            <NavLink
-              key={to}
-              to={to}
-              end={to === "/dashboard"}
-              className={({ isActive }) =>
-                `nav-link ${isActive ? "active" : ""}`
-              }
-              onClick={() => setOpen(false)}
-            >
-              <Icon size={18} />
-              <span>{label}</span>
-            </NavLink>
-          ))}
-        </nav>
+  {/* LOGO + NAME */}
+  <div className="brand logo-brand">
+    <img src="/footer3.png" alt="Oriva Fits" className="brand-logo-img" />
+    
+    <div className="brand-text">
+      <h2>Oriva Fits</h2>
+      <p>Business Portal</p>
+    </div>
+  </div>
 
-        <div className="logout-area">
-          <button className="logout-btn" onClick={handleLogout} type="button">
-            <LogOut size={18} />
-            <span>Logout</span>
-          </button>
-        </div>
-      </aside>
+  {/* MENU */}
+  <nav className="sidebar-menu">
+    {allowedLinks.map(({ to, label, Icon }) => (
+      <NavLink
+        key={to}
+        to={to}
+        end={to === "/dashboard"}
+        className={({ isActive }) =>
+          `nav-link ${isActive ? "active" : ""}`
+        }
+        onClick={() => setOpen(false)}
+      >
+        <Icon size={18} />
+        <span>{label}</span>
+      </NavLink>
+    ))}
+  </nav>
+
+  {/* LOGOUT */}
+  <div className="logout-area">
+    <button className="logout-btn" onClick={handleLogout} type="button">
+      <LogOut size={18} />
+      <span>Logout</span>
+    </button>
+  </div>
+
+</aside>
 
       <div className="main">
         <header className="topbar">

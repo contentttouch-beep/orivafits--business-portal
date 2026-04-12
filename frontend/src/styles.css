@@ -1882,18 +1882,10 @@ img{
   }
 }
 
-
-
-
-
-
-
-
-
 /*new add*/
 
 .risk-badge {
-  border: none;
+  border: border: 1px solid #000;
   border-radius: 999px;
   padding: 7px 12px;
   font-size: 12px;
@@ -2164,3 +2156,75 @@ img{
   }
 }
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+.orders-note-cell {
+  max-width: 240px;
+  white-space: normal;
+  word-break: break-word;
+}
+
+.spin {
+  animation: spin 1s linear infinite;
+}
+
+@keyframes spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (max-width: 768px) {
+  .table th,
+  .table td {
+    white-space: nowrap;
+  }
+}
+
+
+
+.logo-brand{
+  display:flex;
+  align-items:center;
+  gap:10px;
+  margin-bottom:20px;
+}
+
+/* logo */
+.brand-logo-img{
+  width:40px;
+  height:40px;
+  object-fit:contain;
+  border-radius:10px;
+  background:#fff;
+  padding:4px;
+}
+
+/* text */
+.brand-text h2{
+  font-size:18px;
+  font-weight:800;
+  margin:0;
+  color:#fff;
+}
+
+.brand-text p{
+  font-size:11px;
+  margin:0;
+  color:rgba(255,255,255,0.6);
+  font-weight:500;
+}

@@ -16,8 +16,8 @@ export async function sendCancelOrderDiscord(order) {
     }
 
     const body = [
-      `${clean(order.orderId)} cancel ❌`,
-      `Comment: ${clean(order.cancelComment)}`,
+      `**${clean(order.orderId)}** cancel ❌`,
+      `Note: **${clean(order.cancelComment)}**`,
     ].join("\n");
 
     await axios.post(
