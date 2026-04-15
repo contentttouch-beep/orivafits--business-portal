@@ -5,7 +5,7 @@ function mapRisk(riskLevel) {
 
   if (value === "low") return "Low Risk";
   if (value === "medium") return "Medium Risk";
-  if (value === "high") return "Highr Risk"; // or "High Risk"
+  if (value === "high") return "High Risk";
 
   return "";
 }
@@ -58,18 +58,18 @@ function buildInsertPayload(order) {
   return {
     mode: "insert_or_update",
     orderId: String(order.orderId || "").trim().toUpperCase(),
-    date: formatDateOnly(order),
-    name: String(order.customerName || "").trim(),
-    address: String(order.address || "").trim(),
-    note: String(order.orderNote || "").trim(),
-    isdOsd: mapISD(order.deliveryCharge),
-    phone: String(order.phone || "").trim(),
-    qn: sumQty(order.items),
-    price: Number(order.productPrice || 0),
-    dc: Number(order.deliveryCharge || 0),
-    cod: Number(order.total || 0),
-    fraudCheck: mapRisk(order.riskLevel),
-    phoneCallVF: mapStatus(order.status),
+    date: formatDateOnly(order),                    // A
+    name: String(order.customerName || "").trim(), // C
+    address: String(order.address || "").trim(),   // D
+    note: String(order.orderNote || "").trim(),    // E
+    isdOsd: mapISD(order.deliveryCharge),          // F
+    phone: String(order.phone || "").trim(),       // G
+    qn: sumQty(order.items),                       // H
+    price: Number(order.productPrice || 0),        // I
+    dc: Number(order.deliveryCharge || 0),         // J
+    cod: Number(order.total || 0),                 // K
+    fraudCheck: mapRisk(order.riskLevel),          // L
+    phoneCallVF: mapStatus(order.status),          // M
   };
 }
 
@@ -77,9 +77,14 @@ function buildUpdatePayload(order) {
   return {
     mode: "update_only",
     orderId: String(order.orderId || "").trim().toUpperCase(),
-    isdOsd: mapISD(order.deliveryCharge),
-    fraudCheck: mapRisk(order.riskLevel),
-    phoneCallVF: mapStatus(order.status),
+    address: String(order.address || "").trim(),   // D
+    isdOsd: mapISD(order.deliveryCharge),          // F
+    qn: sumQty(order.items),                       // H
+    price: Number(order.productPrice || 0),        // I
+    dc: Number(order.deliveryCharge || 0),         // J
+    cod: Number(order.total || 0),                 // K
+    fraudCheck: mapRisk(order.riskLevel),          // L
+    phoneCallVF: mapStatus(order.status),          // M
   };
 }
 
@@ -89,8 +94,7 @@ async function postToGoogleSheet(payload) {
     return;
   }
 
-  console.log("Sending to Google Sheet:", payload);
-  console.log("Google Script URL:", GOOGLE_SCRIPT_URL);
+  console.log("Sending to Google Sheet payload:", payload);
 
   const response = await fetch(GOOGLE_SCRIPT_URL, {
     method: "POST",
@@ -101,13 +105,22 @@ async function postToGoogleSheet(payload) {
   });
 
   const text = await response.text().catch(() => "");
+
   console.log("Google Sheet HTTP status:", response.status);
   console.log("Google Sheet response:", text);
+
+  if (!response.ok) {
+    throw new Error(`Google Sheet sync failed: ${response.status} ${text}`);
+  }
+
+  return text;
 }
 
 export async function insertOrderToGoogleSheet(order) {
   try {
-    await postToGoogleSheet(buildInsertPayload(order));
+    const payload = buildInsertPayload(order);
+    console.log("Insert payload:", payload);
+    await postToGoogleSheet(payload);
   } catch (error) {
     console.error("insertOrderToGoogleSheet error:", error.message);
   }
@@ -115,7 +128,9 @@ export async function insertOrderToGoogleSheet(order) {
 
 export async function sendToGoogleSheet(order) {
   try {
-    await postToGoogleSheet(buildUpdatePayload(order));
+    const payload = buildUpdatePayload(order);
+    console.log("Update payload:", payload);
+    await postToGoogleSheet(payload);
   } catch (error) {
     console.error("sendToGoogleSheet error:", error.message);
   }
